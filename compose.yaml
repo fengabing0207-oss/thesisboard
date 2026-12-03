@@ -1,0 +1,18 @@
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: thesisboard_owner
+      POSTGRES_DB: thesisboard_dev
+      POSTGRES_PASSWORD: ${THESISBOARD_LOCAL_DB_PASSWORD:?Set a local development database password}
+    ports:
+      - "127.0.0.1:${THESISBOARD_LOCAL_DB_PORT:-5432}:5432"
+    volumes:
+      - private_pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U thesisboard_owner -d thesisboard_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  private_pg:

@@ -9,7 +9,6 @@ import streamlit as st
 
 from src import market_news
 from src.demo_validation_data import EXPLICIT_OUTCOME_FIELDS, prepare_validation_lab_data
-from src.journal import append_record, load_records
 from src.news_signal_backtest import select_and_evaluate_holdout_strategy
 from src.news_signal_lab import build_news_return_dataset, compare_walk_forward_models
 from src.news_store import (
@@ -136,126 +135,9 @@ def render_home() -> None:
 
 
 def render_pre_trade_check() -> None:
-    st.header("Pre-Trade Check")
-    st.caption(
-        "A behavioral risk-control checklist to run before entering a trade — not investment advice. "
-        "Fill the core fields in under a minute; everything else is optional."
-    )
+    from src.pretrade.ui import render
 
-    action_options = [member.value for member in PlannedAction]
-    instrument_options = [member.value for member in InstrumentType]
-    event_options = [member.value for member in EventType]
-    level_options = [member.value for member in Level]
-
-    with st.form("pre_trade_check_form"):
-        st.subheader("1) Trade setup")
-        col_a, col_b, col_c = st.columns(3)
-        ticker = col_a.text_input("Ticker", placeholder="e.g. NVDA")
-        planned_action = col_b.selectbox("Planned action", action_options, index=action_options.index("buy"))
-        instrument_type = col_c.selectbox("Instrument", instrument_options, index=instrument_options.index("stock"))
-        col_d, col_e, col_f = st.columns(3)
-        event_type = col_d.selectbox("Event type", event_options, index=event_options.index("earnings"))
-        horizon_days = col_e.number_input("Horizon (trading days)", min_value=1, value=5, step=1)
-        market_expectation = col_f.selectbox(
-            "Market expectation", level_options, index=level_options.index("medium")
-        )
-        high_runup = st.checkbox("Recent large run-up / possible chase?")
-
-        st.subheader("2) Thesis and risk")
-        entry_thesis = st.text_area("Entry thesis", placeholder="Why enter now?")
-        risk_thesis = st.text_area("Risk thesis", placeholder="What's the bear case / what could go wrong?")
-
-        st.subheader("3) Sizing and discipline")
-        col_g, col_h = st.columns(2)
-        max_loss = col_g.number_input("Max loss you'll accept", min_value=0.0, value=0.0, step=50.0)
-        position_size = col_h.number_input(
-            "Position size (% of portfolio)", min_value=0.0, max_value=100.0, value=0.0, step=0.5
-        )
-        invalidation_rule = st.text_input(
-            "Invalidation rule", placeholder="What would prove this wrong / force an exit?"
-        )
-
-        with st.expander("Advanced / optional context"):
-            theme = st.text_input("Theme", placeholder="(optional) e.g. AI Infrastructure")
-            st.caption("Left blank, theme is recorded as 'unspecified'.")
-            confidence = st.selectbox("Confidence", level_options, index=level_options.index("medium"))
-            notes = st.text_area("Notes", placeholder="(optional)")
-
-        submitted = st.form_submit_button("Build pre-trade check")
-
-    if submitted:
-        try:
-            decision = ThesisDecision(
-                ticker=ticker,
-                theme=theme.strip() or "unspecified",
-                event_type=event_type,
-                planned_action=planned_action,
-                instrument_type=instrument_type,
-                horizon_days=int(horizon_days),
-                market_expectation=market_expectation,
-                entry_thesis=entry_thesis,
-                risk_thesis=risk_thesis,
-                max_loss=float(max_loss),
-                invalidation_rule=invalidation_rule,
-                confidence=confidence,
-                position_size=float(position_size),
-                notes=notes,
-            )
-        except ValueError as exc:
-            st.error(f"Could not build the pre-trade check: {exc}")
-            st.session_state.pop("pretrade_last_result", None)
-        else:
-            # max_loss in this form is an unlabeled amount, so the % -> implied-move
-            # arithmetic stays off; the checkbox feeds the runtime high_runup signal.
-            flags, verdict = evaluate_pre_trade_risk(decision, high_runup=bool(high_runup))
-            st.session_state["pretrade_last_result"] = {
-                "decision": decision.to_dict(),
-                "evaluation": {
-                    "verdict": verdict.verdict.value,
-                    "active_risk_flags": flags.active(),
-                    "reasons": list(verdict.reasons),
-                    "heuristic_only": True,
-                    "not_financial_advice": True,
-                },
-            }
-
-    # Persisted across reruns so the separate Save button (a fresh run) still has
-    # the last-built result to write.
-    result = st.session_state.get("pretrade_last_result")
-    if result is None:
-        st.caption("A heuristic risk check appears after you build the decision.")
-    else:
-        _render_built_result(result)
-
-    _render_saved_journal()
-
-
-def _render_built_result(result: dict) -> None:
-    st.success("Pre-trade check built for this session.")
-    _render_decision_summary(result["decision"])
-    _render_risk_output(result["evaluation"])
-    st.subheader("Serialized decision (JSON preview)")
-    st.json(result["decision"])
-    if st.button("Save this record"):
-        append_record(decision=result["decision"], evaluation=result["evaluation"])
-        st.success("Saved to journal.")
-
-
-def _render_saved_journal() -> None:
-    st.subheader("Saved records")
-    records = load_records()
-    if not records:
-        st.caption("No records yet. Build a check and click Save to start your journal.")
-        return
-    rows = [
-        {
-            "saved_at": record.get("saved_at", ""),
-            "ticker": record.get("decision", {}).get("ticker", ""),
-            "verdict": record.get("evaluation", {}).get("verdict", ""),
-        }
-        for record in records
-    ]
-    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    render()
 
 
 def _render_risk_output(evaluation: dict) -> None:

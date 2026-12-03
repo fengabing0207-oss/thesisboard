@@ -9,7 +9,7 @@ This repository is in public-review MVP mode. The current `main` branch demonstr
 The application has seven pages:
 
 - **Home** — product scope and research constraints.
-- **Pre-Trade Check** — structured thesis capture, heuristic risk checks, and an append-only local journal.
+- **Pre-Trade Check** — authenticated thesis capture, versioned risk checks, and private append-only PostgreSQL history.
 - **Market News** — a yfinance market snapshot, raw ticker headlines, and an optional Anthropic topic summary.
 - **News Signal Lab** — immutable first-seen headline capture, operational and model-window readiness checks, hashed point-in-time feature vintages, leakage-audited walk-forward evaluation, a locked rule-based `StrategySpec`, a turnover-aware held-out position book, and an append-only scheduled-research audit.
 - **Validation Lab** — horizon-specific signal outcomes, abnormal returns, hit rates, and cohort base-rate comparisons.
@@ -23,9 +23,11 @@ See [News Signal Methodology](docs/news_signal_methodology.md) for the availabil
 ## Run Locally
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.lock.txt
 python -m streamlit run app.py
 ```
+
+Private checks require OIDC sign-in and a private PostgreSQL connection. See [Private Checks](docs/private_checks.md) for migrations, API, local setup, tests, and rollback. Shared research pages remain available independently.
 
 The optional headline summary requires an `ANTHROPIC_API_KEY` in the local environment. The rest of the application runs without it.
 

@@ -67,23 +67,16 @@ def test_decision_summary_renders_without_streamlit_runtime():
     assert {"ticker", "planned_action", "status", "invalidation_rule"} <= set(data)
 
 
-def test_pre_trade_page_runs_evaluator_on_submit():
+def test_pre_trade_page_requires_private_storage_and_identity(monkeypatch):
     from streamlit.testing.v1 import AppTest
 
+    monkeypatch.delenv("THESISBOARD_PRIVATE_DATABASE_URL", raising=False)
     app_path = Path(__file__).resolve().parents[1] / "app.py"
     at = AppTest.from_file(str(app_path), default_timeout=30).run()
     at.sidebar.radio[0].set_value("Pre-Trade Check").run()
-
-    # the manual run-up checkbox is present in the core form
-    assert any("run-up" in cb.label.lower() for cb in at.checkbox)
-
-    at.text_input[0].set_value("nvda")
-    at.text_area[0].set_value("demand strong")
-    at.get("button")[-1].click().run()
-
     assert not at.exception
-    subheaders = [s.value for s in at.subheader]
-    assert "Heuristic risk check" in subheaders
+    assert any("sign-in" in message.value for message in at.info)
+    assert not any(button.label == "Save this record" for button in at.button)
 
 
 def test_news_signal_page_renders_readiness_before_model_training():

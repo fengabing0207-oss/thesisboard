@@ -3,22 +3,29 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import time
 
 from .market_news import (
     NewsFetchError, NewsFetchResult, fetch_ticker_news_result, normalize_news,
 )
 from .news_store import DB_PATH, ingest_news_items, record_collection_run, utc_now
+from .provider_deadline import bounded_fetch
 
 
 def collect_ticker_news(
     tickers: Iterable[str],
     *,
-    fetcher: Callable[[str], list | NewsFetchResult] = fetch_ticker_news_result,
+    fetcher: Callable[[str], list | NewsFetchResult] = bounded_fetch,
     observed_at=None,
     provider: str = "yfinance",
     db_path=DB_PATH,
+    max_attempts: int = 2,
+    sleeper=time.sleep,
 ) -> dict:
-    """Fetch each ticker once, ingest normalized rows, and audit the attempt."""
+    """Bound provider attempts, ingest idempotently, and audit the collection run."""
+
+    if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
+        raise ValueError("max_attempts must be between 1 and 3")
 
     symbols = list(dict.fromkeys(str(value).strip().upper() for value in tickers if str(value).strip()))
     if not symbols:
@@ -30,11 +37,18 @@ def collect_ticker_news(
 
     for symbol in symbols:
         try:
-            fetched = fetcher(symbol)
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    fetched = fetcher(symbol)
+                    break
+                except (NewsFetchError, TimeoutError, ConnectionError):
+                    if attempt == max_attempts:
+                        raise
+                    sleeper(0.25 * attempt)
             raw_news = fetched.items if isinstance(fetched, NewsFetchResult) else fetched
             method = fetched.method if isinstance(fetched, NewsFetchResult) else "injected"
             reason = fetched.fallback_reason if isinstance(fetched, NewsFetchResult) else None
-            per_ticker[symbol] = {"fetch_method": method, "fallback_reason": reason}
+            per_ticker[symbol] = {"fetch_method": method, "fallback_reason": reason, "attempts": attempt}
             if not isinstance(raw_news, (list, tuple)):
                 raise NewsFetchError("provider returned a non-list news payload")
             normalized = normalize_news(raw_news)
