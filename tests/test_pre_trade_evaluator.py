@@ -1,4 +1,5 @@
 from dataclasses import fields as dataclass_fields
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -22,6 +23,10 @@ def _decision(**overrides):
         entry_thesis="Demand keeps beating.",
         risk_thesis="Guidance disappoints.",
         max_loss=0.0,
+        max_loss_unit="amount",
+        currency="USD",
+        event_date=(datetime.now(timezone.utc).date() + timedelta(days=2)).isoformat(),
+        option_expiry=(datetime.now(timezone.utc).date() + timedelta(days=3)).isoformat(),
         invalidation_rule="Exit below the prior range low.",
         confidence="medium",
         position_size=5.0,
@@ -135,7 +140,7 @@ def test_naked_short_dated_option_into_event_triggers_flag(instrument, event):
 
 
 def test_long_dated_naked_option_does_not_trigger_short_dated():
-    flags = derive_risk_flags(_decision(instrument_type="call", horizon_days=30, event_type="earnings"))
+    flags = derive_risk_flags(_decision(instrument_type="call", horizon_days=1, event_type="earnings", option_expiry=(datetime.now(timezone.utc).date()+timedelta(days=30)).isoformat()))
     assert flags.short_dated_option is False
 
 

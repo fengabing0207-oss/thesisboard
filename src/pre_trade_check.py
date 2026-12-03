@@ -22,8 +22,9 @@ Expert-rule evaluator (PR #19):
 from __future__ import annotations
 
 import uuid
+import math
 from dataclasses import asdict, dataclass, field, fields
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 
 
@@ -79,6 +80,7 @@ class DecisionStatus(str, Enum):
 
 
 class VerdictType(str, Enum):
+    NEEDS_INFORMATION = "needs_information"
     PROCEED = "proceed"
     WAIT = "wait"
     REDUCE_SIZE = "reduce_size"
@@ -114,6 +116,8 @@ def _require_text(value, field_name: str) -> str:
 def _require_positive_int(value, field_name: str) -> int:
     if value is None:
         raise ValueError(f"{field_name} is required")
+    if isinstance(value, bool) or not math.isfinite(float(value)) or float(value) != int(value):
+        raise ValueError(f"{field_name} must be a finite integer")
     number = int(value)
     if number <= 0:
         raise ValueError(f"{field_name} must be a positive number of days (got {value!r})")
@@ -123,6 +127,8 @@ def _require_positive_int(value, field_name: str) -> int:
 def _require_percent(value, field_name: str) -> float:
     if value is None:
         raise ValueError(f"{field_name} is required")
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a number")
     number = float(value)
     if not 0.0 <= number <= 100.0:
         raise ValueError(f"{field_name} must be a percent of portfolio between 0 and 100 (got {value!r})")
@@ -132,6 +138,8 @@ def _require_percent(value, field_name: str) -> float:
 def _optional_nonneg(value, field_name: str):
     if value is None:
         return None
+    if isinstance(value, bool) or not math.isfinite(float(value)):
+        raise ValueError(f"{field_name} must be finite")
     number = float(value)
     if number < 0:
         raise ValueError(f"{field_name} cannot be negative (got {value!r})")
@@ -170,6 +178,10 @@ class ThesisDecision:
     position_size: "float | None" = None  # percent of portfolio, 0-100
     notes: str = ""
     status: "DecisionStatus | str" = DecisionStatus.PENDING
+    event_date: str | None = None
+    option_expiry: str | None = None
+    max_loss_unit: str | None = None
+    currency: str | None = None
 
     def __post_init__(self) -> None:
         self.decision_id = self.decision_id or uuid.uuid4().hex
@@ -192,6 +204,14 @@ class ThesisDecision:
         self.horizon_days = _require_positive_int(self.horizon_days, "horizon_days")
         self.position_size = _require_percent(self.position_size, "position_size")
         self.max_loss = _optional_nonneg(self.max_loss, "max_loss")
+        for name in ("event_date", "option_expiry"):
+            value = getattr(self, name)
+            if value is not None:
+                setattr(self, name, date.fromisoformat(value).isoformat())
+        if self.max_loss_unit not in (None, "amount", "portfolio_pct"):
+            raise ValueError("max_loss_unit must be amount or portfolio_pct")
+        if self.max_loss_unit == "portfolio_pct" and self.max_loss is not None and self.max_loss > 100:
+            raise ValueError("max_loss portfolio percent must be between 0 and 100")
 
     def to_dict(self) -> dict:
         return {
@@ -212,6 +232,10 @@ class ThesisDecision:
             "position_size": self.position_size,
             "notes": self.notes,
             "status": self.status.value,
+            "event_date": self.event_date,
+            "option_expiry": self.option_expiry,
+            "max_loss_unit": self.max_loss_unit,
+            "currency": self.currency,
         }
 
     @classmethod
@@ -333,28 +357,32 @@ def _is_placeholder_invalidation(rule: str) -> bool:
     return (rule or "").strip().lower() in _PLACEHOLDER_INVALIDATION
 
 
-def derive_risk_flags(decision: ThesisDecision, *, high_runup: bool = False) -> RiskFlags:
+def derive_risk_flags(decision: ThesisDecision, *, high_runup: bool = False,
+                      as_of: date | None = None, position_limit: float = POSITION_SIZE_SOFT_LIMIT_PCT,
+                      event_window_days: int = 7) -> RiskFlags:
     """Derive the eight behavioral risk flags from a decision.
 
     Flags are purely descriptive of the inputs (they ignore ``planned_action`` —
     action gating only affects the verdict). ``high_runup`` is a runtime-only
     observation (a manual UI checkbox); it is NOT part of the schema.
     """
+    today = as_of or datetime.now(timezone.utc).date()
+    event_near = decision.event_date is not None and 0 <= (date.fromisoformat(decision.event_date) - today).days <= event_window_days
     short_dated_option = (
         decision.instrument_type in _NAKED_OPTIONS
-        and decision.horizon_days <= SHORT_DATED_OPTION_MAX_DAYS
-        and decision.event_type in _SHORT_OPTION_EVENTS
+        and decision.option_expiry is not None
+        and 0 <= (date.fromisoformat(decision.option_expiry) - today).days <= SHORT_DATED_OPTION_MAX_DAYS
     )
     leveraged_product = decision.instrument_type == InstrumentType.LEVERAGED_ETF
-    event_gamble = decision.event_type in _BINARY_EVENT_TYPES and (short_dated_option or leveraged_product)
+    event_gamble = event_near and decision.event_type in _BINARY_EVENT_TYPES and (short_dated_option or leveraged_product)
 
     return RiskFlags(
-        earnings_imminent=decision.event_type == EventType.EARNINGS,
+        earnings_imminent=decision.event_type == EventType.EARNINGS and event_near,
         high_runup=bool(high_runup),
         short_dated_option=short_dated_option,
         leveraged_product=leveraged_product,
         no_invalidation_rule=_is_placeholder_invalidation(decision.invalidation_rule),
-        position_too_large=decision.position_size > POSITION_SIZE_SOFT_LIMIT_PCT,
+        position_too_large=decision.position_size > position_limit,
         event_gamble=event_gamble,
         priced_for_perfection_candidate=decision.market_expectation == Level.HIGH,
     )
@@ -386,6 +414,7 @@ def decide_verdict(
     flags: RiskFlags,
     *,
     max_loss_is_portfolio_pct: bool = False,
+    position_limit: float = POSITION_SIZE_SOFT_LIMIT_PCT,
 ) -> Verdict:
     """Map flags to a heuristic verdict using severity floors and action gating.
 
@@ -410,9 +439,9 @@ def decide_verdict(
 
     consider(flags.high_runup, VerdictType.AVOID_CHASE, "Recent large run-up flagged; entering here risks chasing.")
     consider(flags.event_gamble, VerdictType.USE_SPREAD_OR_HEDGE, "Binary event with a leveraged or naked short-dated instrument reads as an event gamble.")
-    consider(flags.short_dated_option, VerdictType.USE_SPREAD_OR_HEDGE, "Naked short-dated option into a binary event; time-decay and gamma risk are high.")
+    consider(flags.short_dated_option, VerdictType.USE_SPREAD_OR_HEDGE, "Naked option expires within five calendar days; time-decay and gamma risk are high.")
     consider(flags.leveraged_product, VerdictType.USE_SPREAD_OR_HEDGE, "Leveraged product carries path and decay risk.")
-    consider(flags.position_too_large, VerdictType.REDUCE_SIZE, f"Position size exceeds the {POSITION_SIZE_SOFT_LIMIT_PCT:.0f}% soft limit.")
+    consider(flags.position_too_large, VerdictType.REDUCE_SIZE, f"Position size exceeds your {position_limit:g}% limit.")
     consider(flags.priced_for_perfection_candidate, VerdictType.WAIT, "You rate market expectation as high; the setup may be priced for perfection.")
     consider(flags.earnings_imminent, VerdictType.WAIT, "Earnings are imminent; the outcome is binary.")
 
@@ -454,6 +483,9 @@ def evaluate_pre_trade_risk(
     *,
     high_runup: bool = False,
     max_loss_is_portfolio_pct: bool = False,
+    as_of: date | None = None,
+    position_limit: float = POSITION_SIZE_SOFT_LIMIT_PCT,
+    event_window_days: int = 7,
 ) -> "tuple[RiskFlags, Verdict]":
     """Heuristic behavioral pre-trade check. Not advice, not a predictive signal.
 
@@ -461,6 +493,22 @@ def evaluate_pre_trade_risk(
     field. ``max_loss_is_portfolio_pct`` opts into the max-loss arithmetic only
     when the unit is unambiguously % of portfolio.
     """
-    flags = derive_risk_flags(decision, high_runup=high_runup)
-    verdict = decide_verdict(decision, flags, max_loss_is_portfolio_pct=max_loss_is_portfolio_pct)
+    flags = derive_risk_flags(decision, high_runup=high_runup, as_of=as_of,
+                             position_limit=position_limit, event_window_days=event_window_days)
+    verdict = decide_verdict(decision, flags, max_loss_is_portfolio_pct=max_loss_is_portfolio_pct,
+                             position_limit=position_limit)
+    missing = []
+    if decision.max_loss is None:
+        missing.append("max_loss")
+    if decision.max_loss_unit is None and not max_loss_is_portfolio_pct:
+        missing.append("max_loss_unit")
+    if decision.max_loss_unit == "amount" and not decision.currency:
+        missing.append("currency")
+    if decision.event_type in _BINARY_EVENT_TYPES and not decision.event_date:
+        missing.append("event_date")
+    if decision.instrument_type in _NAKED_OPTIONS | _SPREAD_OPTIONS and not decision.option_expiry:
+        missing.append("option_expiry")
+    if missing:
+        verdict = Verdict(verdict=VerdictType.NEEDS_INFORMATION,
+                          reasons=["Complete: " + ", ".join(missing)] + verdict.reasons)
     return flags, verdict
