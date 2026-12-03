@@ -26,6 +26,12 @@ These elapsed times describe test runs, not application latency or throughput.
 The skipped test requires a live network provider. No delivery/reliability SLA
 or predictive performance improvement was measured.
 
+The first GitHub CI run exposed a test-environment difference: the restricted
+test role had no password because local tests used Unix-socket trust, while the
+container uses SCRAM password authentication. The fixture now provisions a
+random test-only role password and uses it explicitly; production auth settings
+are unchanged. Linux's conditional watchdog dependency is also pinned.
+
 ## A real defect and its resolution
 
 The old maximum-loss helper only rejected `number < 0`. IEEE NaN makes that

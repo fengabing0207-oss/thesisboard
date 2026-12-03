@@ -22,6 +22,7 @@ from src.pretrade.service import CheckService
 from test_private_domain import NOW, payload
 
 pytestmark = pytest.mark.postgres
+TEST_ROLE_PASSWORD = uuid.uuid4().hex
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +42,7 @@ def database():
             END IF;
         END $$""")
         conn.execute("GRANT USAGE ON SCHEMA pretrade_private TO thesisboard_test_runtime")
+        conn.execute(psycopg.sql.SQL("ALTER ROLE thesisboard_test_runtime PASSWORD {}").format(psycopg.sql.Literal(TEST_ROLE_PASSWORD)))
         conn.execute("GRANT SELECT,INSERT ON pretrade_private.rule_versions, pretrade_private.checks, pretrade_private.decision_events, pretrade_private.legacy_imports TO thesisboard_test_runtime")
     return dsn
 
@@ -95,7 +97,7 @@ def test_ownership_on_reads_events_export_and_pagination(service, users):
 def test_rls_and_bypass_service_role_both_enforce_ownership(database, service, users):
     a, b = users
     row = service.submit(a, "saved", payload())[0]
-    restricted_dsn = make_conninfo(database, user="thesisboard_test_runtime")
+    restricted_dsn = make_conninfo(database, user="thesisboard_test_runtime", password=TEST_ROLE_PASSWORD)
     restricted = CheckService(PostgresRepository(restricted_dsn), clock=lambda: NOW)
     assert restricted.get(a, row["id"])["id"] == row["id"]
     with restricted.repository.transaction(b.user_id) as conn:
